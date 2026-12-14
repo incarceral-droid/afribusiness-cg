@@ -68,6 +68,8 @@ Le script lit `data/afribusines.sqlite` (ou `DATABASE_PATH`), refuse toute cible
 
 Les paquets Tauri et Capacitor ouvrent le serveur web de l’application; ils n’embarquent pas le serveur Node.js ni la base SQLite. Au premier lancement, indiquez l’adresse du serveur, de préférence en HTTPS. Les données restent sur ce serveur et sont partagées entre les appareils. L’APK debug peut être installé pour tester; une diffusion Android de production nécessite une clé de signature dédiée.
 
+Le petit écran de connexion au serveur utilisé par Tauri et Capacitor se trouve dans `mobile/`. Le site Next.js sur Netlify utilise ses propres routes web à la racine; ne replacez pas cet écran dans `public/index.html`, car il masquerait le tableau de bord.
+
 ## Vérification et build
 
 ```powershell
