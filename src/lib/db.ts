@@ -31,6 +31,7 @@ database.exec(`
     id TEXT PRIMARY KEY,
     owner_id TEXT NOT NULL REFERENCES users(id),
     name TEXT NOT NULL,
+    plan TEXT NOT NULL DEFAULT 'FREE',
     currency TEXT NOT NULL DEFAULT 'XAF',
     timezone TEXT NOT NULL DEFAULT 'Africa/Brazzaville',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -190,6 +191,11 @@ try {
     database.exec("ALTER TABLE sale_items ADD COLUMN unit_cost INTEGER NOT NULL DEFAULT 0");
   }
 
+  const companyColumns = database.prepare("PRAGMA table_info(companies)").all() as Array<{ name: string }>;
+  if (!companyColumns.some((column) => column.name === "plan")) {
+    database.exec("ALTER TABLE companies ADD COLUMN plan TEXT NOT NULL DEFAULT 'FREE'");
+  }
+
   const stockMovementColumns = database.prepare("PRAGMA table_info(stock_movements)").all() as Array<{ name: string }>;
   if (!stockMovementColumns.some((column) => column.name === "purchase_order_id")) {
     database.exec("ALTER TABLE stock_movements ADD COLUMN purchase_order_id TEXT REFERENCES purchase_orders(id)");
@@ -268,10 +274,11 @@ const postgresSchema = [
   "CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique ON users (LOWER(email))",
   `CREATE TABLE IF NOT EXISTS companies (
     id TEXT PRIMARY KEY, owner_id TEXT NOT NULL REFERENCES users(id),
-    name TEXT NOT NULL, currency TEXT NOT NULL DEFAULT 'XAF',
+    name TEXT NOT NULL, plan TEXT NOT NULL DEFAULT 'FREE', currency TEXT NOT NULL DEFAULT 'XAF',
     timezone TEXT NOT NULL DEFAULT 'Africa/Brazzaville',
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
   )`,
+  "ALTER TABLE companies ADD COLUMN IF NOT EXISTS plan TEXT NOT NULL DEFAULT 'FREE'",
   `CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     expires_at BIGINT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP

@@ -12,11 +12,17 @@ export default function PwaStatus() {
   useEffect(() => {
     const update = () => {
       setOnline(navigator.onLine);
+      try {
+        setPending(getQueuedOperations().length);
+      } catch (error) {
+        setSyncError(error instanceof Error ? error.message : "La file locale est illisible.");
+        return;
+      }
       if (navigator.onLine) {
         void replayQueuedOperations()
           .then((result) => {
             setPending(result.remaining);
-            setSyncError("");
+            setSyncError(result.error || "");
           })
           .catch((error: unknown) => {
             setSyncError(error instanceof Error ? error.message : "La synchronisation a échoué.");
@@ -28,7 +34,9 @@ export default function PwaStatus() {
     window.addEventListener("offline", update);
 
     if ("serviceWorker" in navigator) {
-      navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+      navigator.serviceWorker.register("/sw.js", { scope: "/", updateViaCache: "none" }).catch((error: unknown) => {
+        setSyncError(error instanceof Error ? error.message : "Le mode hors connexion n’a pas pu être activé.");
+      });
     }
 
     const syncPending = () => {
@@ -54,7 +62,7 @@ export default function PwaStatus() {
     try {
       const result = await replayQueuedOperations();
       setPending(result.remaining);
-      setSyncError("");
+      setSyncError(result.error || "");
     } catch (error) {
       setSyncError(error instanceof Error ? error.message : "La synchronisation a échoué.");
     }

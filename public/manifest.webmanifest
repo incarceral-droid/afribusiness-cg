@@ -1,0 +1,19 @@
+{
+  "name": "AFRIBUSINESS AI",
+  "short_name": "AFRIBUSINESS",
+  "description": "Gestion commerciale hors ligne avec synchronisation.",
+  "lang": "fr",
+  "start_url": "/login",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f5f7fb",
+  "theme_color": "#101b35",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

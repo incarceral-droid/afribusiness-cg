@@ -37,7 +37,8 @@ import {
   WalletCards,
   X,
 } from "lucide-react";
-import { enqueueOperation } from "@/lib/offline-sync";
+import { enqueueOperation, getQueuedOperations } from "@/lib/offline-sync";
+import LoginPage from "./login/page";
 
 type Product = { id: string; name: string; buy: number; sell: number; stock: number; lowStockThreshold?: number };
 type Sale = { id: string; total: number; date: string; productId: string; productName: string; quantity: number; unitPrice: number; unitCost: number };
@@ -72,14 +73,18 @@ export default function Home() {
   const [products, setProducts] = useState<Product[]>([]);
   const [sales, setSales] = useState<Sale[]>([]);
   const [companyId, setCompanyId] = useState("");
+  const [profile, setProfile] = useState({ name: "", companyName: "Mon entreprise", plan: "FREE" });
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [modal, setModal] = useState<"sale" | "product" | null>(null);
   const [saleError, setSaleError] = useState("");
   const [operationError, setOperationError] = useState("");
-  const [authRequired, setAuthRequired] = useState(false);
+  const [authRequired, setAuthRequired] = useState(true);
 
   useEffect(() => {
+    let refreshInProgress = false;
     const refresh = async () => {
+      if (refreshInProgress) return;
+      refreshInProgress = true;
       try {
         const sessionResponse = await fetch("/api/auth/me", { cache: "no-store" });
         if (sessionResponse.status === 401) {
@@ -91,16 +96,28 @@ export default function Home() {
           return;
         }
         if (!sessionResponse.ok) throw new Error("Impossible de vérifier la session.");
-        const sessionData = await sessionResponse.json();
-        const currentCompanyId = String(sessionData.user.companyId);
+        const sessionData = await sessionResponse.json() as { user: { id: string; name: string; email: string; companyId: string; companyName: string; plan: string } };
+        const currentCompanyId = sessionData.user.companyId;
         setCompanyId(currentCompanyId);
+        setProfile({
+          name: sessionData.user.name,
+          companyName: sessionData.user.companyName,
+          plan: sessionData.user.plan,
+        });
+        setAuthRequired(false);
         localStorage.setItem("afribusiness-last-company-id", currentCompanyId);
+        localStorage.setItem(`afribusiness-user:${currentCompanyId}`, JSON.stringify({
+          name: sessionData.user.name,
+          companyName: sessionData.user.companyName,
+          plan: sessionData.user.plan,
+        }));
         const cachedProducts = localStorage.getItem(`afribusiness-products:${currentCompanyId}`);
         const cachedSales = localStorage.getItem(`afribusiness-sales:${currentCompanyId}`);
         const cachedSummary = localStorage.getItem(`afribusiness-summary:${currentCompanyId}`);
         setProducts(cachedProducts ? JSON.parse(cachedProducts) : []);
         setSales(cachedSales ? JSON.parse(cachedSales) : []);
         setSummary(cachedSummary ? JSON.parse(cachedSummary) : null);
+        if (getQueuedOperations().some((operation) => operation.companyId === currentCompanyId)) return;
         const [productResponse, salesResponse, summaryResponse] = await Promise.all([
           fetch("/api/products", { cache: "no-store" }),
           fetch("/api/sales", { cache: "no-store" }),
@@ -127,9 +144,15 @@ export default function Home() {
         setAuthRequired(false);
       } catch (error) {
         if (!navigator.onLine) {
-          const cachedCompanyId = localStorage.getItem("afribusiness-last-company-id") || "";
-          if (cachedCompanyId) {
+          try {
+            const cachedCompanyId = localStorage.getItem("afribusiness-last-company-id") || "";
+            if (!cachedCompanyId) {
+              setAuthRequired(true);
+              return;
+            }
             setCompanyId(cachedCompanyId);
+            const cachedProfile = localStorage.getItem(`afribusiness-user:${cachedCompanyId}`);
+            if (cachedProfile) setProfile(JSON.parse(cachedProfile));
             const cachedProducts = localStorage.getItem(`afribusiness-products:${cachedCompanyId}`);
             const cachedSales = localStorage.getItem(`afribusiness-sales:${cachedCompanyId}`);
             const cachedSummary = localStorage.getItem(`afribusiness-summary:${cachedCompanyId}`);
@@ -137,17 +160,32 @@ export default function Home() {
             setSales(cachedSales ? JSON.parse(cachedSales) : []);
             setSummary(cachedSummary ? JSON.parse(cachedSummary) : null);
             setAuthRequired(false);
-          } else {
+          } catch (cacheError) {
             setAuthRequired(true);
+            setOperationError(cacheError instanceof Error ? cacheError.message : "Les données locales sont illisibles.");
           }
         } else {
+          setAuthRequired(true);
           setOperationError(error instanceof Error ? error.message : "Erreur de chargement des données.");
         }
+      } finally {
+        refreshInProgress = false;
       }
     };
     void refresh();
     window.addEventListener("afribusiness:sync-complete", refresh);
-    return () => window.removeEventListener("afribusiness:sync-complete", refresh);
+    const refreshWhenOnline = () => {
+      if (navigator.onLine && document.visibilityState === "visible") void refresh();
+    };
+    const intervalId = window.setInterval(refreshWhenOnline, 15000);
+    window.addEventListener("online", refreshWhenOnline);
+    document.addEventListener("visibilitychange", refreshWhenOnline);
+    return () => {
+      window.removeEventListener("afribusiness:sync-complete", refresh);
+      window.removeEventListener("online", refreshWhenOnline);
+      document.removeEventListener("visibilitychange", refreshWhenOnline);
+      window.clearInterval(intervalId);
+    };
   }, []);
 
   useEffect(() => {
@@ -160,8 +198,13 @@ export default function Home() {
 
   useEffect(() => {
     if (!companyId || !navigator.onLine) return;
-    void fetch("/api/dashboard/summary", { cache: "no-store" })
+    void Promise.resolve()
+      .then(() => {
+        if (getQueuedOperations().some((operation) => operation.companyId === companyId)) return null;
+        return fetch("/api/dashboard/summary", { cache: "no-store" });
+      })
       .then(async (response) => {
+        if (!response) return;
         if (!response.ok) throw new Error("Impossible d’actualiser les indicateurs financiers.");
         const data = await response.json();
         setSummary(data.summary);
@@ -195,8 +238,14 @@ export default function Home() {
     return Array.from(map.entries()).map(([name, value]) => ({ name, value }));
   }, [sales]);
 
+  if (authRequired) return <LoginPage />;
+
   async function addProduct(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (profile.plan === "FREE" && products.length >= 30) {
+      setOperationError("La formule Gratuit est limitée à 30 produits. Consultez les offres pour évoluer.");
+      return;
+    }
     const form = new FormData(event.currentTarget);
     const product: Product = {
       id: crypto.randomUUID(),
@@ -336,7 +385,7 @@ export default function Home() {
           <button className="company-switcher">
             <div className="company-avatar">AB</div>
             <div className="company-copy">
-              <strong>Mon entreprise</strong>
+              <strong>{profile.companyName}</strong>
               <span>Établissement principal</span>
             </div>
             <ChevronDown size={16} />
@@ -356,9 +405,10 @@ export default function Home() {
             <button className="nav-item"><BarChart3 size={19} /><span>Rapports</span></button>
             <button className="nav-item"><Settings size={19} /><span>Paramètres</span></button>
             <button className="nav-item"><CircleHelp size={19} /><span>Centre d&apos;aide</span></button>
+            <Link href="/tarifs" className="nav-item"><Store size={19} /><span>Offre {profile.plan === "FREE" ? "Gratuit" : profile.plan}</span></Link>
             <div className="user-card">
-              <div className="user-avatar">JD</div>
-              <div><strong>Jean Dupont</strong><span>Propriétaire</span></div>
+              <div className="user-avatar">{profile.name.slice(0, 2).toUpperCase() || "AF"}</div>
+              <div><strong>{profile.name || "Utilisateur"}</strong><span>Propriétaire</span></div>
               <MoreHorizontal size={18} />
             </div>
           </div>

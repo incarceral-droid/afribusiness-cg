@@ -53,15 +53,30 @@ export async function POST(request: NextRequest) {
   }
 
   const id = typeof body.id === "string" && body.id.length <= 64 ? body.id : randomUUID();
-  const existing = await database.prepare(`
-    SELECT id,name,sku,purchase_price,sale_price,stock,low_stock_threshold,created_at
-    FROM products WHERE id = ? AND company_id = ?
-  `).get(id, user.companyId) as ProductRow | undefined;
-  if (existing) return NextResponse.json({ product: serialize(existing) });
-
   const sku = typeof body.sku === "string" && body.sku.trim() ? body.sku.trim() : null;
+  const productLimit = user.plan === "FREE" ? 30 : user.plan === "STARTER" ? 200 : null;
   try {
-    await database.transaction(async () => {
+    return await database.transaction(async () => {
+      await database.prepare(`SELECT id FROM companies WHERE id = ? ${database.isPostgres ? "FOR UPDATE" : ""}`)
+        .get(user.companyId);
+      const existing = await database.prepare(`
+        SELECT id,name,sku,purchase_price,sale_price,stock,low_stock_threshold,created_at
+        FROM products WHERE id = ? AND company_id = ?
+      `).get(id, user.companyId) as ProductRow | undefined;
+      if (existing) return NextResponse.json({ product: serialize(existing) });
+
+      if (productLimit !== null) {
+        const productCount = await database.prepare(
+          "SELECT COUNT(*) AS count FROM products WHERE company_id = ? AND active = 1",
+        ).get(user.companyId) as { count: number };
+        if (productCount.count >= productLimit) {
+          return NextResponse.json({
+            error: `Votre formule ${user.plan} est limitée à ${productLimit} produits. Consultez les offres pour évoluer.`,
+            upgradeUrl: "/tarifs",
+          }, { status: 403 });
+        }
+      }
+
       await database.prepare(`
         INSERT INTO products (id,company_id,name,sku,purchase_price,sale_price,stock,low_stock_threshold)
         VALUES (?,?,?,?,?,?,?,?)
@@ -72,6 +87,11 @@ export async function POST(request: NextRequest) {
           VALUES (?,?,?,?,?,'INITIAL_STOCK')
         `).run(randomUUID(), user.companyId, id, user.id, stock);
       }
+      const product = await database.prepare(`
+        SELECT id,name,sku,purchase_price,sale_price,stock,low_stock_threshold,created_at
+        FROM products WHERE id = ? AND company_id = ?
+      `).get(id, user.companyId) as ProductRow;
+      return NextResponse.json({ product: serialize(product) }, { status: 201 });
     });
   } catch (error) {
     if (error instanceof Error && (
@@ -82,10 +102,4 @@ export async function POST(request: NextRequest) {
     }
     throw error;
   }
-
-  const product = await database.prepare(`
-    SELECT id,name,sku,purchase_price,sale_price,stock,low_stock_threshold,created_at
-    FROM products WHERE id = ?
-  `).get(id) as ProductRow;
-  return NextResponse.json({ product: serialize(product) }, { status: 201 });
 }

@@ -6,12 +6,15 @@ export type UserRecord = {
   name: string;
   email: string;
   companyId: string;
+  companyName: string;
+  plan: "FREE" | "STARTER" | "PRO" | "BUSINESS";
   role: "PROPRIETAIRE";
 };
 
 async function publicUser(id: string) {
   return await database.prepare(`
-    SELECT users.id, users.name, users.email, users.role, companies.id AS companyId
+    SELECT users.id, users.name, users.email, users.role, companies.id AS companyId,
+      companies.name AS companyName, companies.plan
     FROM users JOIN companies ON companies.owner_id = users.id
     WHERE users.id = ?
   `).get(id) as UserRecord | undefined;

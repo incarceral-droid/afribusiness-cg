@@ -6,7 +6,7 @@ import {
   Box, ChevronDown, CircleHelp, ContactRound, LayoutDashboard, MoreHorizontal, PackagePlus,
   Plus, ReceiptText, Search, Settings, ShoppingBag, Store, Truck, Users, WalletCards, X,
 } from "lucide-react";
-import { enqueueOperation } from "@/lib/offline-sync";
+import { enqueueOperation, getQueuedOperations } from "@/lib/offline-sync";
 
 const modules: Record<string, { title: string; description: string; icon: typeof Box }> = {
   ventes: { title: "Ventes", description: "Historique des transactions et encaissements", icon: ShoppingBag },
@@ -118,11 +118,13 @@ function ModuleContent({ params }: { params: Promise<{ module: string }> }) {
   const [receivingOrder, setReceivingOrder] = useState<PurchaseOrder | null>(null);
   const [receiptOperationId, setReceiptOperationId] = useState("");
   const [companyId, setCompanyId] = useState("");
+  const [plan, setPlan] = useState("FREE");
   const [open, setOpen] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
     if (!moduleKey) return;
+    let loading = false;
     const load = async () => {
       if (["ventes", "produits", "stocks", "clients", "depenses", "fournisseurs", "approvisionnements"].includes(moduleKey)) {
         let currentCompanyId = "";
@@ -136,11 +138,26 @@ function ModuleContent({ params }: { params: Promise<{ module: string }> }) {
             return;
           }
           if (!sessionResponse.ok) throw new Error("Impossible de vérifier la session.");
-          const sessionData = await sessionResponse.json();
-          currentCompanyId = String(sessionData.user.companyId);
+          const sessionData = await sessionResponse.json() as {
+            user: { companyId: string; name: string; companyName: string; plan: string };
+          };
+          currentCompanyId = sessionData.user.companyId;
+          setPlan(sessionData.user.plan);
           localStorage.setItem("afribusiness-last-company-id", currentCompanyId);
+          localStorage.setItem(`afribusiness-user:${currentCompanyId}`, JSON.stringify({
+            name: sessionData.user.name,
+            companyName: sessionData.user.companyName,
+            plan: sessionData.user.plan,
+          }));
         } else {
           currentCompanyId = localStorage.getItem("afribusiness-last-company-id") || "";
+          const cachedProfile = currentCompanyId
+            ? localStorage.getItem(`afribusiness-user:${currentCompanyId}`)
+            : null;
+          if (cachedProfile) {
+            const profile = JSON.parse(cachedProfile) as { plan?: unknown };
+            if (typeof profile.plan === "string") setPlan(profile.plan);
+          }
         }
         if (!currentCompanyId) {
           setError("Connectez-vous en ligne une première fois pour activer le mode hors ligne.");
@@ -148,12 +165,14 @@ function ModuleContent({ params }: { params: Promise<{ module: string }> }) {
         }
         setCompanyId(currentCompanyId);
         setError("");
+        const hasPendingOperations = getQueuedOperations().some((operation) => operation.companyId === currentCompanyId);
 
       if (moduleKey === "fournisseurs") {
-        if (!navigator.onLine) {
-          setError("La gestion des fournisseurs nécessite une connexion au serveur.");
-          return;
-        }
+        const cacheKey = `afribusiness-suppliers:${currentCompanyId}`;
+        const cached = JSON.parse(localStorage.getItem(cacheKey) || "[]") as Supplier[];
+        setSuppliers(cached);
+        setRows(supplierRows(cached));
+        if (!navigator.onLine || hasPendingOperations) return;
         const response = await fetch("/api/suppliers", { cache: "no-store" });
         if (response.status === 401) {
           setError("Connectez-vous pour charger les fournisseurs de votre entreprise.");
@@ -163,14 +182,22 @@ function ModuleContent({ params }: { params: Promise<{ module: string }> }) {
         const data = await response.json() as { suppliers: Supplier[] };
         setSuppliers(data.suppliers);
         setRows(supplierRows(data.suppliers));
+        localStorage.setItem(cacheKey, JSON.stringify(data.suppliers));
         return;
       }
 
       if (moduleKey === "approvisionnements") {
-        if (!navigator.onLine) {
-          setError("Les commandes et réceptions nécessitent une connexion au serveur.");
-          return;
-        }
+        const orderCacheKey = `afribusiness-purchase-orders:${currentCompanyId}`;
+        const productCacheKey = `afribusiness-products:${currentCompanyId}`;
+        const supplierCacheKey = `afribusiness-suppliers:${currentCompanyId}`;
+        const cachedOrders = JSON.parse(localStorage.getItem(orderCacheKey) || "[]") as PurchaseOrder[];
+        const cachedProducts = JSON.parse(localStorage.getItem(productCacheKey) || "[]") as Product[];
+        const cachedSuppliers = JSON.parse(localStorage.getItem(supplierCacheKey) || "[]") as Supplier[];
+        setOrders(cachedOrders);
+        setProducts(cachedProducts);
+        setSuppliers(cachedSuppliers);
+        setRows(purchaseOrderRows(cachedOrders));
+        if (!navigator.onLine || hasPendingOperations) return;
         const [orderResponse, productResponse, supplierResponse] = await Promise.all([
           fetch("/api/purchase-orders", { cache: "no-store" }),
           fetch("/api/products", { cache: "no-store" }),
@@ -192,6 +219,9 @@ function ModuleContent({ params }: { params: Promise<{ module: string }> }) {
         setProducts(productData.products);
         setSuppliers(supplierData.suppliers);
         setRows(purchaseOrderRows(orderData.orders));
+        localStorage.setItem(orderCacheKey, JSON.stringify(orderData.orders));
+        localStorage.setItem(productCacheKey, JSON.stringify(productData.products));
+        localStorage.setItem(supplierCacheKey, JSON.stringify(supplierData.suppliers));
         return;
       }
 
@@ -199,7 +229,7 @@ function ModuleContent({ params }: { params: Promise<{ module: string }> }) {
         const cached = JSON.parse(localStorage.getItem(`afribusiness-products:${currentCompanyId}`) || "[]") as Product[];
         setProducts(cached);
         setRows(productRows(cached));
-        if (!navigator.onLine) return;
+        if (!navigator.onLine || hasPendingOperations) return;
         const response = await fetch("/api/products", { cache: "no-store" });
         if (response.status === 401) {
           setError("Connectez-vous pour charger les données partagées de votre entreprise.");
@@ -216,7 +246,7 @@ function ModuleContent({ params }: { params: Promise<{ module: string }> }) {
       if (moduleKey === "ventes") {
         const cached = JSON.parse(localStorage.getItem(`afribusiness-sales:${currentCompanyId}`) || "[]") as Sale[];
         setRows(saleRows(cached));
-        if (!navigator.onLine) return;
+        if (!navigator.onLine || hasPendingOperations) return;
         const [response, productResponse] = await Promise.all([
           fetch("/api/sales", { cache: "no-store" }),
           fetch("/api/products", { cache: "no-store" }),
@@ -236,7 +266,7 @@ function ModuleContent({ params }: { params: Promise<{ module: string }> }) {
 
       if (moduleKey === "clients" || moduleKey === "depenses") {
         const cacheKey = `afribusiness-${moduleKey}:${currentCompanyId}`;
-        if (!navigator.onLine) {
+        if (!navigator.onLine || hasPendingOperations) {
           setRows(JSON.parse(localStorage.getItem(cacheKey) || "[]") as Row[]);
           return;
         }
@@ -268,13 +298,28 @@ function ModuleContent({ params }: { params: Promise<{ module: string }> }) {
       if (saved) setRows(JSON.parse(saved));
     };
     const refresh = () => {
+      if (loading) return;
+      loading = true;
       void load().catch((loadError: unknown) => {
         setError(loadError instanceof Error ? loadError.message : "Erreur de chargement.");
+      }).finally(() => {
+        loading = false;
       });
     };
     refresh();
     window.addEventListener("afribusiness:sync-complete", refresh);
-    return () => window.removeEventListener("afribusiness:sync-complete", refresh);
+    const refreshWhenOnline = () => {
+      if (navigator.onLine && document.visibilityState === "visible") refresh();
+    };
+    const intervalId = window.setInterval(refreshWhenOnline, 15000);
+    window.addEventListener("online", refreshWhenOnline);
+    document.addEventListener("visibilitychange", refreshWhenOnline);
+    return () => {
+      window.removeEventListener("afribusiness:sync-complete", refresh);
+      window.removeEventListener("online", refreshWhenOnline);
+      document.removeEventListener("visibilitychange", refreshWhenOnline);
+      window.clearInterval(intervalId);
+    };
   }, [moduleKey]);
 
   useEffect(() => {
@@ -305,8 +350,9 @@ function ModuleContent({ params }: { params: Promise<{ module: string }> }) {
 
   async function saveReceipt(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!receivingOrder || !navigator.onLine) {
-      setError("Une connexion au serveur est requise pour enregistrer une réception.");
+    if (!receivingOrder) return;
+    if (!companyId) {
+      setError("Connectez-vous une première fois pour associer cette réception à votre entreprise.");
       return;
     }
     const form = new FormData(event.currentTarget);
@@ -324,26 +370,88 @@ function ModuleContent({ params }: { params: Promise<{ module: string }> }) {
       return;
     }
     setError("");
-    try {
-      const response = await fetch(`/api/purchase-orders/${receivingOrder.id}/receive`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: receiptOperationId, lines }),
-      });
-      const data = await response.json() as { order?: PurchaseOrder; error?: string };
-      if (!response.ok || !data.order) {
-        setError(data.error || "Impossible d’enregistrer la réception.");
+    const operation = {
+      id: receiptOperationId,
+      companyId,
+      method: "POST" as const,
+      path: `/api/purchase-orders/${receivingOrder.id}/receive`,
+      body: { id: receiptOperationId, lines },
+    };
+    let response: Response | undefined;
+    if (navigator.onLine) {
+      try {
+        response = await fetch(operation.path, {
+          method: operation.method,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(operation.body),
+        });
+      } catch {
+        response = undefined;
+      }
+    }
+
+    let updatedOrder: PurchaseOrder;
+    if (response) {
+      const data = await response.json().catch(() => null) as { order?: PurchaseOrder; error?: string } | null;
+      if (!response.ok || !data?.order) {
+        setError(data?.error || "Impossible d’enregistrer la réception.");
         return;
       }
-      const receivedOrder = data.order;
-      const updatedOrders = orders.map((order) => order.id === receivedOrder.id ? receivedOrder : order);
-      setOrders(updatedOrders);
-      setRows(purchaseOrderRows(updatedOrders));
-      setReceivingOrder(null);
-      setReceiptOperationId("");
-    } catch (receiptError) {
-      setError(receiptError instanceof Error ? receiptError.message : "La réception n’a pas pu être confirmée.");
+      updatedOrder = data.order;
+    } else {
+      const orderIsWaitingToSync = getQueuedOperations().some((queued) =>
+        queued.path === "/api/purchase-orders" && queued.id === receivingOrder.id,
+      );
+      if (orderIsWaitingToSync) {
+        setError("Synchronisez d’abord cette commande pour obtenir les identifiants de ses articles, puis enregistrez la réception.");
+        return;
+      }
+      try {
+        enqueueOperation(operation);
+      } catch (queueError) {
+        setError(queueError instanceof Error ? queueError.message : "La réception n’a pas pu être mise en attente.");
+        return;
+      }
+      const receivedByItem = new Map(lines.map((line) => [line.itemId, line.quantity]));
+      const updatedItems = receivingOrder.items.map((item) => ({
+        ...item,
+        quantityReceived: item.quantityReceived + (receivedByItem.get(item.id) || 0),
+      }));
+      const orderedQuantity = updatedItems.reduce((sum, item) => sum + item.quantityOrdered, 0);
+      const receivedQuantity = updatedItems.reduce((sum, item) => sum + item.quantityReceived, 0);
+      const status: PurchaseOrder["status"] = receivedQuantity === orderedQuantity
+        ? "RECU"
+        : receivedQuantity > 0
+          ? "PARTIELLEMENT_RECU"
+          : "EN_ATTENTE";
+      updatedOrder = {
+        ...receivingOrder,
+        items: updatedItems,
+        status,
+        receivedAt: status === "RECU" ? new Date().toISOString() : null,
+      };
+      const receivedByProduct = new Map(receivingOrder.items.map((item) => [
+        item.productId,
+        receivedByItem.get(item.id) || 0,
+      ]));
+      const updatedProducts = products.map((product) => {
+        const quantity = receivedByProduct.get(product.id) || 0;
+        const item = receivingOrder.items.find((line) => line.productId === product.id);
+        if (!quantity || !item) return product;
+        const nextStock = product.stock + quantity;
+        const nextBuy = Math.round((product.stock * product.buy + quantity * item.unitCost) / nextStock);
+        return { ...product, stock: nextStock, buy: nextBuy };
+      });
+      setProducts(updatedProducts);
+      localStorage.setItem(`afribusiness-products:${companyId}`, JSON.stringify(updatedProducts));
     }
+
+    const updatedOrders = orders.map((order) => order.id === updatedOrder.id ? updatedOrder : order);
+    setOrders(updatedOrders);
+    setRows(purchaseOrderRows(updatedOrders));
+    localStorage.setItem(`afribusiness-purchase-orders:${companyId}`, JSON.stringify(updatedOrders));
+    setReceivingOrder(null);
+    setReceiptOperationId("");
   }
 
   async function addRow(event: React.FormEvent<HTMLFormElement>) {
@@ -353,7 +461,6 @@ function ModuleContent({ params }: { params: Promise<{ module: string }> }) {
 
     if (moduleKey === "fournisseurs") {
       if (!companyId) { setError("Connectez-vous pour associer ce fournisseur à votre entreprise."); return; }
-      if (!navigator.onLine) { setError("Une connexion au serveur est requise pour ajouter un fournisseur."); return; }
       const body = {
         id: crypto.randomUUID(),
         name: String(form.get("name") || "").trim(),
@@ -361,33 +468,50 @@ function ModuleContent({ params }: { params: Promise<{ module: string }> }) {
         email: String(form.get("email") || "").trim(),
         address: String(form.get("address") || "").trim(),
       };
-      try {
-        const response = await fetch("/api/suppliers", {
-          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-        });
-        const data = await response.json() as { supplier?: Supplier; error?: string };
-        if (!response.ok || !data.supplier) { setError(data.error || "Impossible d’ajouter le fournisseur."); return; }
-        const newSupplier = data.supplier;
-        const updated = [newSupplier, ...suppliers.filter((supplier) => supplier.id !== newSupplier.id)];
-        setSuppliers(updated);
-        setRows(supplierRows(updated));
-        setOpen(false);
-      } catch (supplierError) {
-        setError(supplierError instanceof Error ? supplierError.message : "Le fournisseur n’a pas pu être enregistré.");
+      let response: Response | undefined;
+      if (navigator.onLine) {
+        try {
+          response = await fetch("/api/suppliers", {
+            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+          });
+        } catch {
+          response = undefined;
+        }
       }
+      let newSupplier: Supplier = body;
+      if (response) {
+        const data = await response.json().catch(() => null) as { supplier?: Supplier; error?: string } | null;
+        if (!response.ok || !data?.supplier) {
+          setError(data?.error || "Impossible d’ajouter le fournisseur.");
+          return;
+        }
+        newSupplier = data.supplier;
+      } else {
+        try {
+          enqueueOperation({ id: body.id, companyId, method: "POST", path: "/api/suppliers", body });
+        } catch (queueError) {
+          setError(queueError instanceof Error ? queueError.message : "Le fournisseur n’a pas pu être mis en attente.");
+          return;
+        }
+      }
+      const updated = [newSupplier, ...suppliers.filter((supplier) => supplier.id !== newSupplier.id)];
+      setSuppliers(updated);
+      setRows(supplierRows(updated));
+      localStorage.setItem(`afribusiness-suppliers:${companyId}`, JSON.stringify(updated));
+      setOpen(false);
       return;
     }
 
     if (moduleKey === "approvisionnements") {
       if (!companyId) { setError("Connectez-vous pour associer cette commande à votre entreprise."); return; }
-      if (!navigator.onLine) { setError("Une connexion au serveur est requise pour créer une commande."); return; }
       const supplierId = String(form.get("supplierId") || "");
+      const supplier = suppliers.find((item) => item.id === supplierId);
       const lines = orderLines.map((_, index) => ({
         productId: String(form.get(`productId-${index}`) || ""),
         quantity: Number(form.get(`quantity-${index}`)),
         unitCost: Number(form.get(`unitCost-${index}`)),
       }));
-      if (!suppliers.some((supplier) => supplier.id === supplierId) ||
+      if (!supplier ||
           lines.some((line) => !products.some((product) => product.id === line.productId) ||
             !Number.isSafeInteger(line.quantity) || line.quantity < 1 ||
             !Number.isSafeInteger(line.unitCost) || line.unitCost < 0) ||
@@ -395,32 +519,74 @@ function ModuleContent({ params }: { params: Promise<{ module: string }> }) {
         setError("Choisissez un fournisseur et des produits distincts avec des quantités et coûts valides.");
         return;
       }
-      try {
-        const response = await fetch("/api/purchase-orders", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            id: orderOperationId,
-            supplierId,
-            expectedDate: String(form.get("expectedDate") || ""),
-            notes: String(form.get("notes") || ""),
-            lines,
-          }),
-        });
-        const data = await response.json() as { order?: PurchaseOrder; error?: string };
-        if (!response.ok || !data.order) { setError(data.error || "Impossible de créer la commande."); return; }
-        const newOrder = data.order;
-        const updated = [newOrder, ...orders.filter((order) => order.id !== newOrder.id)];
-        setOrders(updated);
-        setRows(purchaseOrderRows(updated));
-        setOpen(false);
-      } catch (orderError) {
-        setError(orderError instanceof Error ? orderError.message : "La commande n’a pas pu être enregistrée.");
+      const body = {
+        id: orderOperationId,
+        supplierId,
+        expectedDate: String(form.get("expectedDate") || ""),
+        notes: String(form.get("notes") || ""),
+        lines,
+      };
+      let response: Response | undefined;
+      if (navigator.onLine) {
+        try {
+          response = await fetch("/api/purchase-orders", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          });
+        } catch {
+          response = undefined;
+        }
       }
+      let newOrder: PurchaseOrder;
+      if (response) {
+        const data = await response.json().catch(() => null) as { order?: PurchaseOrder; error?: string } | null;
+        if (!response.ok || !data?.order) {
+          setError(data?.error || "Impossible de créer la commande.");
+          return;
+        }
+        newOrder = data.order;
+      } else {
+        try {
+          enqueueOperation({ id: orderOperationId, companyId, method: "POST", path: "/api/purchase-orders", body });
+        } catch (queueError) {
+          setError(queueError instanceof Error ? queueError.message : "La commande n’a pas pu être mise en attente.");
+          return;
+        }
+        const productById = new Map(products.map((product) => [product.id, product]));
+        newOrder = {
+          id: orderOperationId,
+          supplierId,
+          supplierName: supplier.name,
+          status: "EN_ATTENTE",
+          expectedDate: body.expectedDate || null,
+          notes: body.notes,
+          createdAt: new Date().toISOString(),
+          receivedAt: null,
+          total: lines.reduce((sum, line) => sum + line.quantity * line.unitCost, 0),
+          items: lines.map((line) => ({
+            id: crypto.randomUUID(),
+            productId: line.productId,
+            productName: productById.get(line.productId)!.name,
+            quantityOrdered: line.quantity,
+            quantityReceived: 0,
+            unitCost: line.unitCost,
+          })),
+        };
+      }
+      const updated = [newOrder, ...orders.filter((order) => order.id !== newOrder.id)];
+      setOrders(updated);
+      setRows(purchaseOrderRows(updated));
+      localStorage.setItem(`afribusiness-purchase-orders:${companyId}`, JSON.stringify(updated));
+      setOpen(false);
       return;
     }
 
     if (moduleKey === "produits") {
+      if (plan === "FREE" && products.length >= 30) {
+        setError("La formule Gratuit est limitée à 30 produits. Consultez les offres pour évoluer.");
+        return;
+      }
       const product: Product = {
         id: crypto.randomUUID(),
         name: String(form.get("name")).trim(),

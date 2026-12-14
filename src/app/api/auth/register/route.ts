@@ -11,7 +11,14 @@ export async function POST(request: NextRequest) {
     if (!name || !email || !password) return NextResponse.json({ error: "Tous les champs sont requis." }, { status: 400 });
     const user = await registerUser(name, email, password, companyName);
     const sessionId = await createSession(user.id);
-    const response = NextResponse.json({ user: { id: user.id, name: user.name, email: user.email, companyId: user.companyId } });
+    const response = NextResponse.json({ user: {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      companyId: user.companyId,
+      companyName: user.companyName,
+      plan: user.plan,
+    } });
     response.cookies.set("afribusiness_session", sessionId, { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", maxAge: 604800, path: "/" });
     return response;
   } catch (error) {

@@ -23,9 +23,11 @@ Ouvrir http://localhost:3000, créer un compte et enregistrer une entreprise. Le
 - Fichier local : `data/afribusines.sqlite` (configurable avec `DATABASE_PATH`).
 - Données reliées à une entreprise : utilisateurs, sessions, produits, mouvements de stock, ventes, lignes de vente, clients, fournisseurs et dépenses.
 - Les ventes et les changements de stock sont enregistrés dans des transactions SQL; les requêtes métier vérifient l’entreprise liée à la session.
-- Le module d’approvisionnement gère les fournisseurs, les commandes multi-produits et les réceptions partielles. Chaque réception met à jour le stock et son coût moyen dans une transaction; les réessais d’une même réception ne doublent pas les quantités. Ces opérations nécessitent une connexion au serveur.
+- Chaque compte crée un espace d’entreprise isolé par `company_id` dans la base PostgreSQL centrale; toute lecture ou écriture métier est limitée à l’entreprise de la session. Les nouveaux espaces démarrent sur la formule `FREE`.
+- Le module d’approvisionnement gère les fournisseurs, les commandes multi-produits et les réceptions partielles. Les opérations prises en charge sont conservées localement hors connexion, puis envoyées automatiquement au serveur; les identifiants d’opération rendent les réessais idempotents.
 - L’ancien fichier d’authentification JSON est importé une fois lors de l’initialisation, s’il est présent.
-- Le navigateur conserve un cache local par entreprise et une file d’opérations hors ligne. Les opérations ne sont retirées qu’après confirmation du serveur.
+- Le navigateur et les applications natives conservent un cache local par entreprise et une file d’opérations hors ligne. Une première connexion en ligne est nécessaire sur chaque appareil. Les opérations ne sont retirées qu’après confirmation du serveur; les conflits ou refus serveur sont affichés et restent en attente. Le tableau de bord et les modules actifs se rafraîchissent toutes les 15 secondes lorsqu’ils sont en ligne.
+- La formule Gratuit limite le catalogue à 30 produits. Les formules payantes sont visibles sur `/tarifs`, mais leur encaissement et leur activation restent désactivés tant qu’un prestataire de paiement n’a pas été choisi et configuré.
 - La récupération de mot de passe envoie un lien à usage unique, valable une heure, par SMTP. Configurez les variables suivantes dans l’environnement du serveur; ne versionnez jamais les identifiants réels :
 
   ```env
@@ -66,9 +68,9 @@ Le script lit `data/afribusines.sqlite` (ou `DATABASE_PATH`), refuse toute cible
 
 ## Applications Windows et Android
 
-Les paquets Tauri et Capacitor ouvrent le serveur web de l’application; ils n’embarquent pas le serveur Node.js ni la base SQLite. Au premier lancement, indiquez l’adresse du serveur, de préférence en HTTPS. Les données restent sur ce serveur et sont partagées entre les appareils. L’APK debug peut être installé pour tester; une diffusion Android de production nécessite une clé de signature dédiée.
+Les paquets Tauri et Capacitor ouvrent `https://afribusiness-cg.netlify.app/login`; ils n’embarquent pas le serveur Node.js ni la base PostgreSQL. Après une première connexion en ligne, l’interface et les données de l’entreprise sont mises en cache sur l’appareil. Les opérations hors connexion sont synchronisées dès le retour du réseau. Les appareils d’un même compte partagent les données du serveur; les données créées hors connexion ne sont visibles par les autres appareils qu’après synchronisation. Les données du cache local dépendent de la protection de l’appareil.
 
-Le petit écran de connexion au serveur utilisé par Tauri et Capacitor se trouve dans `mobile/`. Le site Next.js sur Netlify utilise ses propres routes web à la racine; ne replacez pas cet écran dans `public/index.html`, car il masquerait le tableau de bord.
+Le petit écran de démarrage utilisé par Tauri et Capacitor se trouve dans `mobile/`; il ouvre la connexion et permet de modifier l’adresse du serveur si nécessaire. Le site Next.js utilise ses propres routes web; ne replacez pas cet écran dans `public/index.html`, car il masquerait le tableau de bord.
 
 ## Vérification et build
 
@@ -77,4 +79,18 @@ npm run lint
 npm run build
 ```
 
-Les paquets Android et iOS sont des projets Capacitor; la compilation Android nécessite également Android SDK et JDK.
+Pour synchroniser et compiler Android sous Windows (APK debug installable pour test) :
+
+```powershell
+npx cap sync android
+Set-Location android
+.\gradlew.bat assembleDebug
+```
+
+Le résultat est `android/app/build/outputs/apk/debug/app-debug.apk`. Une publication Android de production exige un APK signé avec une clé de signature dédiée, à conserver en lieu sûr. Pour le binaire Windows :
+
+```powershell
+npm run desktop:build
+```
+
+La compilation Android nécessite Android SDK et JDK; Tauri nécessite Rust et les composants de build Windows. Ces paquets sont des clients du serveur en ligne; le mode hors connexion utilise le cache local et doit être initialisé après une première connexion réseau.
